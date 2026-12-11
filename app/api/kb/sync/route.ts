@@ -189,7 +189,7 @@ export async function POST(req: Request) {
     amount: numOf(r, DEPOSIT_KEYS) ?? fuzzyNum(r, ['dps_amt', 'dps', 'dnca'], ['rt', 'p2']),
     row: debug ? r : undefined,
   }));
-  let depositKrw =
+  let depositKrw: number | null =
     deposits.filter((d) => d.currency === 'KRW' && d.amount !== null).map((d) => d.amount as number)[0] ?? null;
   const balanceBody = balance && typeof balance === 'object' ? balance : {};
   if (depositKrw === null) {
