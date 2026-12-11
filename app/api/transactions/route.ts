@@ -41,37 +41,61 @@ export async function GET(req: Request) {
   const where = { ...baseWhere, ...(side ? { side } : {}) };
 
   try {
-    const [groups, total, rows] = await Promise.all([
+    // 주의: libsql 어댑터에서 groupBy 의 _min/_max(timestamp) 가 숫자로 돌아와
+    // "Inconsistent column data" 로 실패한다. 건수만 groupBy 로 세고,
+    // 기간(first/last)은 거래소별 findFirst 두 번으로 구한다.
+    const [groups, total, rows, exRows] = await Promise.all([
       prisma.transaction.groupBy({
         by: ['exchange', 'side'],
         where: baseWhere,
         _count: { _all: true },
-        _min: { timestamp: true },
-        _max: { timestamp: true },
       }),
       prisma.transaction.count({ where }),
       summaryOnly
         ? Promise.resolve([])
         : prisma.transaction.findMany({ where, orderBy: { timestamp: 'desc' }, take: limit, skip: offset }),
+      prisma.transaction.findMany({
+        where: baseWhere,
+        select: { exchange: true },
+        distinct: ['exchange'],
+      }),
     ]);
 
+    const exchanges = exRows.map((r) => String(r.exchange ?? '')).filter(Boolean);
+    const spans = await Promise.all(
+      exchanges.map(async (ex) => {
+        const [first, last] = await Promise.all([
+          prisma.transaction.findFirst({
+            where: { ...baseWhere, exchange: ex },
+            orderBy: { timestamp: 'asc' },
+            select: { timestamp: true },
+          }),
+          prisma.transaction.findFirst({
+            where: { ...baseWhere, exchange: ex },
+            orderBy: { timestamp: 'desc' },
+            select: { timestamp: true },
+          }),
+        ]);
+        return {
+          exchange: ex,
+          first: first?.timestamp?.toISOString() ?? null,
+          last: last?.timestamp?.toISOString() ?? null,
+        };
+      }),
+    );
+
     const bySide = groups
-      .map((g) => ({
-        exchange: g.exchange,
-        side: g.side,
-        count: g._count._all,
-        first: g._min.timestamp?.toISOString() ?? null,
-        last: g._max.timestamp?.toISOString() ?? null,
-      }))
+      .map((g) => ({ exchange: g.exchange, side: g.side, count: g._count._all }))
       .sort((a, b) => String(a.exchange).localeCompare(String(b.exchange)) || a.side.localeCompare(b.side));
 
     const coverage: Record<string, { count: number; first: string | null; last: string | null; sides: string[] }> = {};
+    for (const s of spans) {
+      coverage[s.exchange] = { count: 0, first: s.first, last: s.last, sides: [] };
+    }
     for (const g of bySide) {
       const ex = String(g.exchange ?? '');
       const c = (coverage[ex] ??= { count: 0, first: null, last: null, sides: [] });
       c.count += g.count;
-      if (g.first && (!c.first || g.first < c.first)) c.first = g.first;
-      if (g.last && (!c.last || g.last > c.last)) c.last = g.last;
       c.sides.push(g.side);
     }
 
