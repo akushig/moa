@@ -102,13 +102,14 @@ export async function POST(req: Request) {
     );
   }
   const debug = body.debug === true || new URL(req.url).searchParams.get('debug') === '1';
-  const maxPages = Math.min(20, Math.max(1, Number(body.pages || 5) || 5));
+  const maxPages = Math.min(50, Math.max(1, Number(body.pages || 5) || 5));
   const creds: KbCreds = { appKey, appSecret };
 
   const rows: Record<string, any>[] = [];
   const rawPages: any[] = [];
-  const keySeen: string[] = [];
-  let key = '';
+  const recordKeys: Record<string, number> = {};
+  const firstRecords: Record<string, any[]> = {};
+  let key = String(body.start_key || '').trim();
   let pages = 0;
   try {
     for (let i = 0; i < maxPages; i++) {
@@ -120,12 +121,20 @@ export async function POST(req: Request) {
       const data = await kbCall(creds, spec.path, send);
       pages += 1;
       if (debug && rawPages.length === 0) rawPages.push(data);
+      // Record1/Record2 처럼 dataBody 안에 배열이 둘 이상일 수 있다 (findRows 는 첫 배열만 준다).
+      if (data && typeof data === 'object') {
+        for (const [k, v] of Object.entries(data)) {
+          if (Array.isArray(v)) {
+            recordKeys[k] = Math.max(recordKeys[k] ?? 0, v.length);
+            if (!firstRecords[k]) firstRecords[k] = v as any[];
+          }
+        }
+      }
       const got = findRows(data);
       rows.push(...got);
       const next = nextKey(data);
       if (!next || next === key || got.length === 0) break;
       key = next;
-      keySeen.push(next);
     }
   } catch (e) {
     return NextResponse.json(
@@ -152,8 +161,11 @@ export async function POST(req: Request) {
     pages,
     count: rows.length,
     has_more: !!key,
+    next_key: key || '',
     rows,
+    record_keys: recordKeys,
     raw_keys: rows[0] ? Object.keys(rows[0]) : [],
+    records: debug ? firstRecords : undefined,
     raw_keys_page: debug && rawPages[0] ? Object.keys(rawPages[0]) : undefined,
     raw: debug ? rawPages[0] : undefined,
   });
