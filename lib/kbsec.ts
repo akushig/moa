@@ -8,6 +8,8 @@
 
 const KB_BASE = (process.env.KB_BASE_URL || 'https://developer.kbsec.com:32484').replace(/\/+$/, '');
 const TOKEN_MARGIN_MS = 5 * 60 * 1000;
+// 서버(Vercel)에는 NIC 가 없어 MAC 은 형식만 맞춰 고정값을 보낸다 (KB 는 형식을 검증).
+const FAKE_MAC = '00-00-00-00-00-00';
 
 export type KbCreds = { appKey: string; appSecret: string };
 
@@ -147,11 +149,12 @@ export async function kbCall(
   body: Record<string, unknown> = {},
 ): Promise<any> {
   const trIp = (await serverIp()) || '127.0.0.1';
+  const trMac = FAKE_MAC;
   for (let attempt = 0; attempt < 2; attempt++) {
     const { token } = await getToken(creds);
     const r = await kbPost(
       path,
-      { ipAddr: trIp, macAddr: '' },
+      { ipAddr: trIp, macAddr: trMac },
       body,
       { Authorization: `bearer ${token}`, appKey: creds.appKey },
     );
