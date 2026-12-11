@@ -2,9 +2,11 @@
 //
 // KB증권 API 는 해외 IP 를 차단하므로 Vercel 함수를 서울(icn1) 리전에 고정해
 // 호출한다. 토큰은 함수 인스턴스 메모리에만 캐시하고 로그·파일에 남기지 않는다.
+//
+// dataHeader 는 KB 공식 예제(kbsecurities/kb-openapi)처럼 서버 호출에서 빈 값으로
+// 보낸다. 토큰 발급이 E021(입력값)로 거부되면 서버 egress IP 를 찾아 한 번 더 시도한다.
 
 const KB_BASE = (process.env.KB_BASE_URL || 'https://developer.kbsec.com:32484').replace(/\/+$/, '');
-const FAKE_MAC = '00-00-00-00-00-00';
 const TOKEN_MARGIN_MS = 5 * 60 * 1000;
 
 export type KbCreds = { appKey: string; appSecret: string };
@@ -22,11 +24,10 @@ export class KbError extends Error {
 let tokenCache: { token: string; exp: number; ip: string } | null = null;
 let ipCache: { ip: string; at: number } | null = null;
 
-/** Vercel 함수가 KB증권에 요청할 때 쓰는 egress IP. 실패하면 루프백. */
+/** Vercel 함수의 egress IP (토큰 발급이 IP를 요구할 때만 쓴다). 실패하면 ''. */
 async function serverIp(): Promise<string> {
   if (ipCache && Date.now() - ipCache.at < 10 * 60 * 1000) return ipCache.ip;
-  const urls = ['https://api.ipify.org?format=json', 'https://ifconfig.me/ip'];
-  for (const url of urls) {
+  for (const url of ['https://api.ipify.org?format=json', 'https://ifconfig.me/ip']) {
     try {
       const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
       if (!res.ok) continue;
@@ -40,14 +41,14 @@ async function serverIp(): Promise<string> {
       // 다음 후보
     }
   }
-  return '127.0.0.1';
+  return '';
 }
 
 type KbRaw = { status: number; json: any; text: string };
 
 async function kbPost(
   path: string,
-  ip: string,
+  header: { ipAddr: string; macAddr: string },
   body: Record<string, unknown>,
   headers: Record<string, string> = {},
   timeoutMs = 15000,
@@ -55,7 +56,7 @@ async function kbPost(
   const res = await fetch(`${KB_BASE}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify({ dataHeader: { ipAddr: ip, macAddr: FAKE_MAC }, dataBody: body }),
+    body: JSON.stringify({ dataHeader: header, dataBody: body }),
     cache: 'no-store',
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -69,42 +70,65 @@ async function kbPost(
   return { status: res.status, json, text };
 }
 
+function headerOf(r: KbRaw): Record<string, any> {
+  const h = r.json?.dataHeader;
+  return h && typeof h === 'object' ? (h as Record<string, any>) : {};
+}
+
 function errorText(r: KbRaw): string {
   const j = r.json;
-  if (j && typeof j === 'object') {
-    for (const k of ['o_msg', 'msg', 'message', 'error_description', 'error']) {
-      if (j[k]) return String(j[k]);
-    }
-    const h = j.dataHeader;
-    if (h && typeof h === 'object') {
-      for (const k of ['o_msg', 'msg', 'message', 'result_msg']) {
-        if (h[k]) return String(h[k]);
-      }
+  const h = headerOf(r);
+  for (const src of [h, j]) {
+    if (!src || typeof src !== 'object') continue;
+    for (const k of ['processMessage', 'resultMessage', 'o_msg', 'msg', 'message', 'error_description', 'error']) {
+      if (src[k]) return String(src[k]);
     }
   }
+  const code = h.resultCode ?? h.errorCode;
+  if (code) return `code ${String(code)}`;
   return (r.text || '').slice(0, 300);
 }
 
+/** HTTP 200 이어도 dataHeader.resultCode 가 200 이 아니면 업무 실패다. */
+function isBusinessOk(r: KbRaw): boolean {
+  const h = headerOf(r);
+  const rc = h.resultCode ?? h.result_code;
+  if (rc === undefined || rc === null || String(rc).trim() === '') return true;
+  return ['200', '0', '0000'].includes(String(rc).trim());
+}
+
+async function issueToken(creds: KbCreds): Promise<{ token: string; ip: string }> {
+  const attempts: Array<{ ipAddr: string; macAddr: string }> = [
+    { ipAddr: '', macAddr: '' },
+  ];
+  const ip = ipCache?.ip || (await serverIp());
+  if (ip) attempts.push({ ipAddr: ip, macAddr: '00-00-00-00-00-00' });
+  let last: string = '';
+  for (const header of attempts) {
+    const r = await kbPost(
+      '/oauth2/token',
+      header,
+      { appKey: creds.appKey, appSecret: creds.appSecret, grantType: 'client_credentials' },
+      {},
+      15000,
+    );
+    const data = r.json?.dataBody ?? r.json;
+    const token = data?.access_token;
+    if (r.status === 200 && token && isBusinessOk(r)) {
+      const ttl = Number(data?.expires_in ?? 86400) || 86400;
+      tokenCache = { token: String(token), exp: Date.now() + ttl * 1000, ip: header.ipAddr };
+      return { token: String(token), ip: header.ipAddr };
+    }
+    last = `HTTP ${r.status}: ${errorText(r)}`;
+  }
+  throw new KbError(`토큰 발급 실패 (${last})`, 0);
+}
+
 export async function getToken(creds: KbCreds): Promise<{ token: string; ip: string }> {
-  const ip = await serverIp();
-  if (tokenCache && tokenCache.ip === ip && Date.now() < tokenCache.exp - TOKEN_MARGIN_MS) {
-    return { token: tokenCache.token, ip };
+  if (tokenCache && Date.now() < tokenCache.exp - TOKEN_MARGIN_MS) {
+    return { token: tokenCache.token, ip: tokenCache.ip };
   }
-  const r = await kbPost(
-    '/oauth2/token',
-    ip,
-    { appKey: creds.appKey, appSecret: creds.appSecret, grantType: 'client_credentials' },
-    {},
-    15000,
-  );
-  const data = r.json?.dataBody ?? r.json;
-  const token = data?.access_token;
-  if (r.status !== 200 || !token) {
-    throw new KbError(`토큰 발급 실패 (HTTP ${r.status}): ${errorText(r)}`, r.status);
-  }
-  const ttl = Number(data?.expires_in ?? 86400) || 86400;
-  tokenCache = { token: String(token), exp: Date.now() + ttl * 1000, ip };
-  return { token: String(token), ip };
+  return issueToken(creds);
 }
 
 export function invalidateToken() {
@@ -119,26 +143,25 @@ export async function kbCall(
 ): Promise<any> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const { token, ip } = await getToken(creds);
-    const r = await kbPost(path, ip, body, {
-      Authorization: `Bearer ${token}`,
-      appKey: creds.appKey,
-    });
-    if (r.status === 401 && attempt === 0) {
+    const r = await kbPost(
+      path,
+      { ipAddr: ip, macAddr: '' },
+      body,
+      { Authorization: `bearer ${token}`, appKey: creds.appKey },
+    );
+    if ((r.status === 401 || r.status === 403) && attempt === 0) {
       invalidateToken();
       continue;
     }
     if (r.status >= 400) {
       throw new KbError(`KB증권 ${path} 실패 (HTTP ${r.status}): ${errorText(r)}`, r.status, r.json);
     }
+    if (!isBusinessOk(r)) {
+      throw new KbError(`KB증권 ${path} 오류: ${errorText(r)}`, r.status, r.json);
+    }
     const data = r.json?.dataBody;
     if (data === undefined) {
       throw new KbError(`KB증권 ${path} 응답에 dataBody 가 없습니다: ${errorText(r)}`, r.status, r.json);
-    }
-    const header = r.json?.dataHeader;
-    // HTTP 200 이어도 dataHeader 에 실패 코드가 실려 오는 경우가 있다.
-    const code = header && typeof header === 'object' ? String(header.result_code ?? header.rslt_cd ?? '') : '';
-    if (code && !['0', '200', '0000', 'N'].includes(code) && header?.result_msg) {
-      throw new KbError(`KB증권 ${path} 오류: ${header.result_msg}`, r.status, r.json);
     }
     return data;
   }
@@ -146,7 +169,7 @@ export async function kbCall(
 }
 
 /** dataBody 안에서 객체 배열을 찾는다 (응답 필드명이 문서화돼 있지 않아 재귀 탐색). */
-export function findRows(data: any, maxDepth = 3): Record<string, any>[] {
+export function findRows(data: any, maxDepth = 4): Record<string, any>[] {
   if (!data || typeof data !== 'object') return [];
   const seen: any[] = [];
   const queue: Array<{ v: any; d: number }> = [{ v: data, d: 0 }];
@@ -166,12 +189,16 @@ export function findRows(data: any, maxDepth = 3): Record<string, any>[] {
   return [];
 }
 
+function toNumber(v: unknown): number | null {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(String(v).replace(/[, ]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
 export function numOf(row: Record<string, any>, keys: string[]): number | null {
   for (const k of keys) {
-    const v = row?.[k];
-    if (v === undefined || v === null || v === '') continue;
-    const n = Number(String(v).replace(/[, ]/g, ''));
-    if (Number.isFinite(n)) return n;
+    const n = toNumber(row?.[k]);
+    if (n !== null) return n;
   }
   return null;
 }
@@ -184,6 +211,22 @@ export function strOf(row: Record<string, any>, keys: string[]): string {
     if (s) return s;
   }
   return '';
+}
+
+/** 이름을 모를 때: 키 이름 조각으로 숫자 필드를 찾는다 (KB 필드는 축약형이 많다). */
+export function fuzzyNum(
+  row: Record<string, any>,
+  include: string[],
+  exclude: string[] = [],
+): number | null {
+  for (const [k, v] of Object.entries(row || {})) {
+    const key = k.toLowerCase();
+    if (!include.some((x) => key.includes(x))) continue;
+    if (exclude.some((x) => key.includes(x))) continue;
+    const n = toNumber(v);
+    if (n !== null) return n;
+  }
+  return null;
 }
 
 /** 응답의 다음 페이지 키(연속조회). 없으면 빈 문자열. */

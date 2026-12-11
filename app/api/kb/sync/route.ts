@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   findRows,
+  fuzzyNum,
   kbCall,
   nextKey,
   numOf,
@@ -16,60 +17,66 @@ export const maxDuration = 60;
 
 // 읽기 전용 계좌 조회 TR 만 중계한다 (주문·정정·취소 TR 은 이 라우트로 나가지 않는다).
 const KR_HOLDINGS_KEYS = [
-  'is_cd', 'is_no', 'pdno', 'shtn_pdno', 'is_cd_nm', 'stnd_is_cd',
+  'stnd_is_cd', 'shrt_is_cd', 'symbl_is_cd', 'is_cd', 'is_no', 'pdno', 'shtn_pdno', 'shrt_cd',
 ];
-const KR_NAME_KEYS = ['is_nm', 'prdt_name', 'is_nm_kor', 'hgrk_is_nm', 'is_nm_eng'];
-const KR_QTY_KEYS = ['bal_qty', 'hldg_qty', 'qty', 'jqtty', 'dps_qty', 'acnt_qty'];
-const KR_AVG_KEYS = ['avg_prc', 'pchs_avg_pric', 'avg_unpr', 'pchs_unpr', 'avg_buy_prc', 'fnnc_avg_prc'];
-const KR_PRICE_KEYS = ['now_prc', 'cur_prc', 'prpr', 'last_prc', 'prsnt_prc', 'evlu_prc'];
-const KR_VALUE_KEYS = ['evlu_amt', 'eval_amt', 'vltn_amt', 'mkt_val_amt', 'evlu_amt_krw', 'evlu_amt1'];
-const KR_UNREAL_KEYS = ['evlu_pfls_amt', 'vltn_pfls_amt', 'unrealized_pfls_amt', 'evlu_pfls_amt1'];
-const KR_RATE_KEYS = ['evlu_pfls_rt', 'vltn_pfls_rt', 'flt_rt', 'prft_rt'];
+const KR_NAME_KEYS = ['is_nm', 'is_nm_kor', 'hgrk_is_nm', 'prdt_name', 'is_nm_eng'];
+const KR_QTY_KEYS = ['bal_q', 'hld_q', 'bal_qty', 'hldg_qty', 'acnt_bal_q', 'dps_q', 'jqtty', 'qty'];
+const KR_AVG_KEYS = ['pchs_avg_prc', 'avg_prc', 'pchs_avg_pric', 'avg_unpr', 'fnnc_avg_prc', 'pchs_avg'];
+const KR_PRICE_KEYS = ['now_prc', 'prsnt_prc', 'cur_prc', 'last_prc', 'evlu_prc'];
+const KR_VALUE_KEYS = ['evlu_amt', 'vltn_amt', 'mkt_val_amt', 'evlu_amt_krw', 'eval_amt'];
+const KR_UNREAL_KEYS = ['evlu_pfls_amt', 'vltn_pfls_amt', 'unrealized_pfls_amt'];
 
-const US_SYMBOL_KEYS = ['stnd_is_cd', 'is_cd', 'sym_cd', 'ticker', 'is_no', 'pdno'];
-const US_NAME_KEYS = ['is_nm', 'is_nm_kor', 'prdt_name', 'hgrk_is_nm', 'is_nm_eng'];
-const US_QTY_KEYS = ['bal_qty', 'hldg_qty', 'cblc_qty13', 'qty', 'jqtty'];
-const US_AVG_KEYS = ['avg_unpr', 'avg_prc', 'pchs_avg_pric', 'avg_buy_prc', 'fnnc_avg_prc'];
-const US_PRICE_KEYS = ['now_prc', 'cur_prc', 'last_prc', 'prsnt_prc', 'evlu_prc'];
-const US_VALUE_KEYS = ['evlu_amt', 'vltn_amt', 'mkt_val_amt', 'eval_amt', 'evlu_amt1'];
-const US_UNREAL_KEYS = ['evlu_pfls_amt', 'vltn_pfls_amt', 'unrealized_pfls_amt', 'evlu_pfls_amt1'];
-const US_RATE_KEYS = ['evlu_pfls_rt', 'vltn_pfls_rt', 'flt_rt', 'prft_rt'];
-const US_CRNCY_KEYS = ['crncy_cd', 'tr_crncy_cd', 'stnd_crncy_cd', 'crncy', 'currency'];
+const US_SYMBOL_KEYS = ['stnd_is_cd', 'shrt_is_cd', 'symbl_is_cd', 'symbl_cd', 'shrt_cd', 'is_cd', 'sym_cd', 'ticker', 'is_no', 'pdno'];
+const US_NAME_KEYS = ['is_nm', 'is_nm_kor', 'hgrk_is_nm', 'prdt_name', 'is_nm_eng'];
+const US_QTY_KEYS = ['bal_q', 'hld_q', 'bal_qty', 'hldg_qty', 'cblc_q13', 'jqtty', 'qty'];
+const US_AVG_KEYS = ['pchs_avg_prc', 'avg_unpr', 'avg_prc', 'pchs_avg_pric', 'fnnc_avg_prc'];
+const US_PRICE_KEYS = ['now_prc', 'prsnt_prc', 'cur_prc', 'last_prc', 'evlu_prc'];
+const US_VALUE_KEYS = ['evlu_amt', 'vltn_amt', 'mkt_val_amt', 'evlu_amt_krw', 'eval_amt'];
+const US_UNREAL_KEYS = ['evlu_pfls_amt', 'vltn_pfls_amt', 'unrealized_pfls_amt'];
+const US_CRNCY_KEYS = ['crncy_cd', 'tr_crncy_cd', 'stnd_crncy_cd', 'crncy', 'cur_cd', 'currency'];
 
-const DEPOSIT_KEYS = ['dps_amt', 'dpsam', 'dpst_amt', 'dps_amt_sum', 'cash_amt', 'bal_amt', 'acnt_bal', 'dps'];
-const TOTAL_KEYS = ['tot_evlu_amt', 'tot_est_amt', 'tot_amt', 'tot_vltn_amt', 'tot_evlu_pfls_amt'];
+const DEPOSIT_KEYS = ['dps_amt', 'dps', 'dnca', 'dpst_amt', 'dps_amt_sum', 'cash_amt', 'bal_amt', 'acnt_bal'];
+const TOTAL_KEYS = ['tot_evlu_amt', 'tot_est_amt', 'tot_amt', 'tot_vltn_amt'];
 
 type Row = Record<string, any>;
 
 function normKr(rows: Row[]) {
   return rows
-    .map((r) => ({
-      symbol: strOf(r, KR_HOLDINGS_KEYS),
-      name: strOf(r, KR_NAME_KEYS),
-      qty: numOf(r, KR_QTY_KEYS),
-      avg: numOf(r, KR_AVG_KEYS),
-      price: numOf(r, KR_PRICE_KEYS),
-      value: numOf(r, KR_VALUE_KEYS),
-      unreal: numOf(r, KR_UNREAL_KEYS),
-      rate: numOf(r, KR_RATE_KEYS),
-      currency: 'KRW',
-    }))
+    .map((r) => {
+      const qty = numOf(r, KR_QTY_KEYS) ?? fuzzyNum(r, ['bal_q', 'hld_q', 'hldg_qty'], ['psbl', 'ordr', 'sale']);
+      const avg = numOf(r, KR_AVG_KEYS) ?? fuzzyNum(r, ['avg_prc', 'avg_prc', 'pchs_avg'], []);
+      const value = numOf(r, KR_VALUE_KEYS) ?? fuzzyNum(r, ['evlu_amt', 'vltn_amt', 'eval_amt'], ['pfls', 'sum', 'prcs']);
+      const price = numOf(r, KR_PRICE_KEYS) ?? (qty && value ? value / qty : null);
+      const unreal = numOf(r, KR_UNREAL_KEYS) ?? fuzzyNum(r, ['pfls_amt'], ['rt', 'p2', 'p4']);
+      const cost = avg && qty ? avg * qty : null;
+      const rate = cost && unreal !== null ? (unreal / cost) * 100 : null;
+      return {
+        symbol: strOf(r, KR_HOLDINGS_KEYS),
+        name: strOf(r, KR_NAME_KEYS),
+        qty, avg, price, value, unreal, rate,
+        currency: 'KRW',
+      };
+    })
     .filter((x) => x.symbol && (x.qty ?? 0) !== 0);
 }
 
 function normUs(rows: Row[], defaultCrncy: string) {
   return rows
-    .map((r) => ({
-      symbol: strOf(r, US_SYMBOL_KEYS),
-      name: strOf(r, US_NAME_KEYS),
-      qty: numOf(r, US_QTY_KEYS),
-      avg: numOf(r, US_AVG_KEYS),
-      price: numOf(r, US_PRICE_KEYS),
-      value: numOf(r, US_VALUE_KEYS),
-      unreal: numOf(r, US_UNREAL_KEYS),
-      rate: numOf(r, US_RATE_KEYS),
-      currency: strOf(r, US_CRNCY_KEYS) || defaultCrncy,
-    }))
+    .map((r) => {
+      const qty = numOf(r, US_QTY_KEYS) ?? fuzzyNum(r, ['bal_q', 'hld_q', 'hldg_qty'], ['psbl', 'ordr', 'sale']);
+      const avg = numOf(r, US_AVG_KEYS) ?? fuzzyNum(r, ['avg_unpr', 'avg_prc', 'pchs_avg'], []);
+      const value = numOf(r, US_VALUE_KEYS) ?? fuzzyNum(r, ['evlu_amt', 'vltn_amt', 'eval_amt'], ['pfls', 'sum', 'prcs']);
+      const price = numOf(r, US_PRICE_KEYS) ?? (qty && value ? value / qty : null);
+      const unreal = numOf(r, US_UNREAL_KEYS) ?? fuzzyNum(r, ['pfls_amt'], ['rt', 'p2', 'p4']);
+      const cost = avg && qty ? avg * qty : null;
+      const rate = cost && unreal !== null ? (unreal / cost) * 100 : null;
+      return {
+        symbol: strOf(r, US_SYMBOL_KEYS),
+        name: strOf(r, US_NAME_KEYS),
+        qty, avg, price, value, unreal, rate,
+        currency: strOf(r, US_CRNCY_KEYS) || defaultCrncy,
+      };
+    })
     .filter((x) => x.symbol && (x.qty ?? 0) !== 0);
 }
 
@@ -178,12 +185,19 @@ export async function POST(req: Request) {
   const kr = normKr(krRows);
   const us = normUs(usRows, 'USD');
   const deposits = depositRows.map((r) => ({
-    currency: strOf(r, ['crncy_cd', 'crncy', 'currency', 'tr_crncy_cd']) || 'KRW',
-    amount: numOf(r, DEPOSIT_KEYS),
+    currency: strOf(r, ['crncy_cd', 'crncy', 'cur_cd', 'currency', 'tr_crncy_cd']) || 'KRW',
+    amount: numOf(r, DEPOSIT_KEYS) ?? fuzzyNum(r, ['dps_amt', 'dps', 'dnca'], ['rt', 'p2']),
     row: debug ? r : undefined,
   }));
-  const depositKrw =
+  let depositKrw =
     deposits.filter((d) => d.currency === 'KRW' && d.amount !== null).map((d) => d.amount as number)[0] ?? null;
+  const balanceBody = balance && typeof balance === 'object' ? balance : {};
+  if (depositKrw === null) {
+    // 예수금내역이 비어 있으면 잔고현황의 예수금 계열 값을 쓴다
+    depositKrw =
+      numOf(balanceBody, DEPOSIT_KEYS) ??
+      fuzzyNum(balanceBody, ['dps_amt', 'dnca', 'dps'], ['rt', 'p2']);
+  }
   const usByCurrency: Record<string, number> = {};
   for (const h of us) {
     const c = h.currency || 'USD';
@@ -191,11 +205,15 @@ export async function POST(req: Request) {
   }
 
   const balRows = balance ? findRows(balance) : [];
+  const totalFromBalance =
+    numOf(balanceBody, TOTAL_KEYS) ??
+    (balRows.length ? numOf(balRows[0], TOTAL_KEYS) : null) ??
+    fuzzyNum(balanceBody, ['tot_evlu_amt', 'tot_amt'], ['pfls', 'rt']);
   const totals = {
     kr_value: sumBy(kr, (r) => r.value),
     us_value_by_currency: usByCurrency,
     deposit_krw: depositKrw,
-    total_from_balance: numOf(balRows[0] ?? {}, TOTAL_KEYS),
+    total_from_balance: totalFromBalance,
   };
 
   const ok = !errors.holdings_kr && !errors.holdings_us && (krRows.length > 0 || usRows.length > 0 || depositRows.length > 0);
@@ -212,6 +230,15 @@ export async function POST(req: Request) {
     balance: debug ? balance : undefined,
     errors,
     raw: debug ? raw : undefined,
+    // 필드명을 못 알아봤을 때 바로 고칠 수 있게 원본 키만 보여 준다 (debug)
+    raw_keys: debug
+      ? {
+          kr: Object.keys(krRows[0] ?? {}),
+          us: Object.keys(usRows[0] ?? {}),
+          deposit: Object.keys(depositRows[0] ?? {}),
+          balance: Object.keys(balanceBody),
+        }
+      : undefined,
   });
 }
 
