@@ -104,8 +104,14 @@ KB증권 Open API 는 해외 IP 를 차단하고 호출 포트가 32484 라서, 
 
 - `POST /api/kb/sync` — body `{"appKey":"…","appSecret":"…"}` (없으면
   Vercel env `KB_APP_KEY`/`KB_APP_SECRET`). 기존 `proxy.ts` Basic 인증(`MOA_PASSWORD`).
-- 읽기 전용 계좌 TR 만 중계한다: `SSQM0004` 예수금 · `SSQM1801` 국내 보유주식 ·
-  `SPQM2226` 해외 보유주식 · `SSQM2952` 잔고현황. 주문·정정·취소 TR 은 나가지 않는다.
+- 읽기 전용 계좌 TR 만 중계한다:
+  - `SSQM0004` 예수금내역 → 원화 예수금(`nxt2_dy_tfnd`)
+  - `SSQM2952` 잔고현황(체결기준) → 국내·해외 전체 보유 종목(원화 평가액·손익) + 외화예수금 원화환산
+  - 폴백: `SSQM1801` 국내보유 · `SPQM2226` 해외보유 (잔고현황이 비었을 때만)
+  - 주문·정정·취소 TR 은 나가지 않는다.
+- 응답 요약: `deposit.krw`, `holdings_kr[]`·`holdings_us[]`(symbol·name·qty·avg·price·value_krw·unreal_krw·rate·currency),
+  `totals`(holdings_krw·total_from_balance·cross_check_diff).
+- `dataHeader.ipAddr` 는 함수의 egress IP, `macAddr` 는 형식값을 넣는다(빈 값은 KB가 거부).
 - `debug: true` 로 호출하면 원본 `dataBody` 와 응답 필드 키를 함께 돌려준다(필드 확인용).
 - 토큰은 함수 인스턴스 메모리에만 캐시하고 로그·파일에 남기지 않는다.
 
