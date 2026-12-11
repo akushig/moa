@@ -96,6 +96,25 @@ npm run dev          # http://localhost:3000
 git push     # main → Vercel 자동 production
 ```
 
+## KB증권 Open API 중계 (`/api/kb/sync`)
+
+KB증권 Open API 는 해외 IP 를 차단하고 호출 포트가 32484 라서, 서울(`icn1`)
+리전에 고정된 이 앱이 대신 호출해 준다. 소비자는 `asset-manager` 미니앱(로컬 백엔드가
+`kb-sync` 스크립트로 호출).
+
+- `POST /api/kb/sync` — body `{"appKey":"…","appSecret":"…"}` (없으면
+  Vercel env `KB_APP_KEY`/`KB_APP_SECRET`). 기존 `proxy.ts` Basic 인증(`MOA_PASSWORD`).
+- 읽기 전용 계좌 TR 만 중계한다: `SSQM0004` 예수금 · `SSQM1801` 국내 보유주식 ·
+  `SPQM2226` 해외 보유주식 · `SSQM2952` 잔고현황. 주문·정정·취소 TR 은 나가지 않는다.
+- `debug: true` 로 호출하면 원본 `dataBody` 와 응답 필드 키를 함께 돌려준다(필드 확인용).
+- 토큰은 함수 인스턴스 메모리에만 캐시하고 로그·파일에 남기지 않는다.
+
+```bash
+curl -u "agent:$MOA_PASSWORD" -X POST https://moa-a.vercel.app/api/kb/sync \
+  -H 'Content-Type: application/json' \
+  -d '{"appKey":"…","appSecret":"…","debug":true}'
+```
+
 ## Test
 
 ```bash
