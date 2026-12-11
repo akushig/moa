@@ -121,6 +121,28 @@ curl -u "agent:$MOA_PASSWORD" -X POST https://moa-a.vercel.app/api/kb/sync \
   -d '{"appKey":"…","appSecret":"…","debug":true}'
 ```
 
+
+## 읽기 전용 내역 API (2026-12 추가)
+
+자산관리 미니앱이 거래·입출금·배당·실현손익을 가져갈 때 쓰는 두 라우트. 둘 다 `proxy.ts`
+Basic 인증을 그대로 쓰고, 쓰기(적재)는 하지 않는다.
+
+### `GET /api/transactions`
+Exchange `Transaction` 테이블 조회.
+`?exchange=upbit|bithumb|binance&side=buy|sell|deposit|withdraw&symbol=BTC&since=&until=&limit=&offset=`
+- `coverage`: 거래소별 건수와 조회 가능 기간(first/last) — **데이터가 쌓인 범위**다.
+- 2026-12-11 기준 실제 범위: 업비트 2022-05-18~, 빗썸 2024-04-14~, 바이낸스 2022-09-08~ / 총 1,485건.
+- 원화 입출금(KRW)은 현재 워커 ingest 가 코인 전송만 적재하므로 **행이 없다**(원금 산출 불가).
+
+### `POST /api/kb/history`
+KB증권 읽기 전용 내역 TR 중계(icn1 고정). body: `{appKey, appSecret, tr, params, pages?, start_key?, debug?}`
+- 허용 TR: `swqa2301`(계좌 원장: 입출금·배당·매매), `swqm2412`, `ssqm2442`(일자별 실현손익),
+  `ssqm2392`, `spqm2103`, `spqm2206`, `spqm2207`, `srqm3051`(권리·배당).
+- `start_key` 로 다음 페이지부터 이어 받는다(원장은 6행/페이지라 1년치를 월·연 단위로 나눠 호출).
+- `debug:true` 면 `records`(Record1/Record2 원본 배열)와 `raw_keys` 를 함께 준다.
+- 실제 확인(2026-12-11): 원장은 2020-03-15 까지 조회됨(2,444행). `SSQM2442` 는 국내 매도 실현손익을
+  주고, `SPQM2207`(해외 기간별 매매손익)은 이 계좌에 값이 없어(0) 해외 실현손익은 원장 매매로 계산한다.
+
 ## Test
 
 ```bash
