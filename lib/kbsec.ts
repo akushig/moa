@@ -3,8 +3,8 @@
 // KB증권 API 는 해외 IP 를 차단하므로 Vercel 함수를 서울(icn1) 리전에 고정해
 // 호출한다. 토큰은 함수 인스턴스 메모리에만 캐시하고 로그·파일에 남기지 않는다.
 //
-// dataHeader 는 KB 공식 예제(kbsecurities/kb-openapi)처럼 서버 호출에서 빈 값으로
-// 보낸다. 토큰 발급이 E021(입력값)로 거부되면 서버 egress IP 를 찾아 한 번 더 시도한다.
+// dataHeader 의 ipAddr 는 TR 호출에서 검증된다(비우면 "입력 전문 [dataHeader.ipAddr]을 확인" 오류).
+// 함수의 egress IP 를 조회해 넣고, 토큰 발급은 KB 공식 예제처럼 빈 값으로 먼저 시도한다.
 
 const KB_BASE = (process.env.KB_BASE_URL || 'https://developer.kbsec.com:32484').replace(/\/+$/, '');
 const TOKEN_MARGIN_MS = 5 * 60 * 1000;
@@ -27,7 +27,12 @@ let ipCache: { ip: string; at: number } | null = null;
 /** Vercel 함수의 egress IP (토큰 발급이 IP를 요구할 때만 쓴다). 실패하면 ''. */
 async function serverIp(): Promise<string> {
   if (ipCache && Date.now() - ipCache.at < 10 * 60 * 1000) return ipCache.ip;
-  for (const url of ['https://api.ipify.org?format=json', 'https://ifconfig.me/ip']) {
+  const urls = [
+    'https://api.ipify.org?format=json',
+    'https://ipinfo.io/ip',
+    'https://ifconfig.me/ip',
+  ];
+  for (const url of urls) {
     try {
       const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
       if (!res.ok) continue;
@@ -141,11 +146,12 @@ export async function kbCall(
   path: string,
   body: Record<string, unknown> = {},
 ): Promise<any> {
+  const trIp = (await serverIp()) || '127.0.0.1';
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { token, ip } = await getToken(creds);
+    const { token } = await getToken(creds);
     const r = await kbPost(
       path,
-      { ipAddr: ip, macAddr: '' },
+      { ipAddr: trIp, macAddr: '' },
       body,
       { Authorization: `bearer ${token}`, appKey: creds.appKey },
     );
